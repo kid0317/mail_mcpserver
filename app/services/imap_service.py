@@ -5,13 +5,67 @@ IMAP 邮件读取服务
 import asyncio
 from typing import Optional
 
-from imap_tools import MailBox, AND, MailMessageFlags
+from imap_tools import MailBox, AND, OR, MailMessageFlags
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.services.email_providers import get_provider_config
 
 logger = get_logger()
+
+
+def _parse_search_query(query: str):
+    """
+    解析搜索查询字符串，支持前缀协议。
+
+    支持的搜索协议：
+    - subject:关键词 - 搜索主题
+    - from:发件人 - 搜索发件人
+    - to:收件人 - 搜索收件人
+    - text:关键词 - 搜索标题或正文（更广泛）
+    - body:关键词 - 搜索正文内容
+    - 无前缀 - 默认搜索主题（向后兼容）
+
+    Args:
+        query: 搜索查询字符串
+
+    Returns:
+        imap_tools 搜索条件对象
+    """
+    if not query:
+        return "ALL"
+
+    query = query.strip()
+
+    # 检查是否有前缀
+    if ":" in query:
+        parts = query.split(":", 1)
+        if len(parts) == 2:
+            prefix = parts[0].strip().lower()
+            value = parts[1].strip()
+
+            if not value:
+                # 如果前缀后没有值，记录警告并返回所有邮件
+                logger.warning("empty_search_value", prefix=prefix, query=query)
+                return "ALL"
+
+            if prefix == "subject":
+                return AND(subject=value)
+            elif prefix == "from":
+                return AND(from_=value)
+            elif prefix == "to":
+                return AND(to=value)
+            elif prefix == "text":
+                return AND(text=value)
+            elif prefix == "body":
+                return AND(body=value)
+            else:
+                # 未知前缀，回退到默认搜索主题
+                logger.warning("unknown_search_prefix", prefix=prefix, query=query)
+                return AND(subject=query)
+
+    # 无前缀，默认搜索主题（向后兼容）
+    return AND(subject=query)
 
 
 def _connect_and_fetch_list(
@@ -26,7 +80,7 @@ def _connect_and_fetch_list(
     timeout: int,
 ) -> list[dict]:
     """同步：连接 IMAP 并获取邮件列表（仅 headers）。"""
-    criteria = AND(subject=query) if query else "ALL"
+    criteria = _parse_search_query(query) if query else "ALL"
 
     with MailBox(imap_host, imap_port, timeout=timeout).login(
         email, passkey, initial_folder=folder
@@ -116,7 +170,7 @@ async def fetch_mail_list(
         folder: 邮箱文件夹
         limit: 每页数量
         offset: 偏移量
-        query: 按主题搜索关键词
+        query: 搜索关键词，支持前缀协议（见 _parse_search_query 函数说明）
 
     Returns:
         邮件摘要列表
